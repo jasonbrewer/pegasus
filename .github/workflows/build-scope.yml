@@ -1,0 +1,73 @@
+name: Build scope bundle
+
+# Builds the standalone scope bundle and publishes scope.js + scope.css as a
+# downloadable artifact, so the files can be grabbed from the Actions tab
+# without running the build locally.
+#
+# The generated dist/scope/index.html is deliberately NOT uploaded — the host
+# keeps its own branded index.html, which this workflow must not surface.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "src/lib/scoping/**"
+      - "scripts/build-scope.mjs"
+
+permissions:
+  contents: read
+
+# scripts/build-scope.mjs reads the Supabase project URL and anon key and
+# refuses to build without them. Both are public client-side values that ship
+# inside scope.js on every build, so they live in repository *variables*
+# (Settings > Secrets and variables > Actions > Variables), not secrets.
+# The service-role key must never be set here.
+env:
+  NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      # The repo pins no Node version (no "engines" in package.json, no
+      # .nvmrc), so this tracks the current LTS.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Fails fast with a readable message, rather than several minutes later
+      # inside the build, if the variables above have not been set yet.
+      - name: Check the Supabase variables are set
+        run: |
+          missing=""
+          [ -n "$NEXT_PUBLIC_SUPABASE_URL" ] || missing="NEXT_PUBLIC_SUPABASE_URL"
+          [ -n "$NEXT_PUBLIC_SUPABASE_ANON_KEY" ] || missing="$missing NEXT_PUBLIC_SUPABASE_ANON_KEY"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository variable(s):$missing. Add them under Settings > Secrets and variables > Actions > Variables. Both are public client-side values, so they are variables, not secrets."
+            exit 1
+          fi
+
+      - name: Build the scope bundle
+        run: npm run build:scope
+
+      - name: Upload scope.js and scope.css
+        uses: actions/upload-artifact@v4
+        with:
+          name: scope-bundle
+          # Only these two files. index.html stays behind on purpose.
+          path: |
+            dist/scope/scope.js
+            dist/scope/scope.css
+          if-no-files-found: error
